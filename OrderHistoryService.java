@@ -1,5 +1,6 @@
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -32,7 +33,13 @@ public class OrderHistoryService {
     public static final int CACHE_MAX = 1000;
 
     private final Db db;
-    private final Map<Long, Customer> customerCache = new HashMap<>();
+    // accessOrder=true: each get/computeIfAbsent moves the key to the end, so the eldest entry is the least recently used.
+    private final Map<Long, Customer> customerCache = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, Customer> eldest) {
+            return size() > CACHE_MAX;
+        }
+    };
 
     public OrderHistoryService(Db db) {
         this.db = db;
@@ -54,10 +61,13 @@ public class OrderHistoryService {
         if (from >= all.size()) {
             return List.of();
         }
-        int to = Math.min(from + size + 1, all.size());
+        int to = Math.min(from + size, all.size()); // subList's end is exclusive
+        List<Order> pageOrders = all.subList(from, to);
+        // One batch query for every order on the page, instead of one query per order (N+1).
+        Map<Long, List<Item>> itemsByOrder = db.itemsOfOrders(pageOrders.stream().map(Order::id).toList());
         List<OrderView> views = new ArrayList<>();
-        for (Order order : all.subList(from, to)) {
-            views.add(new OrderView(order.id(), order.date(), db.itemsOf(order.id())));
+        for (Order order : pageOrders) {
+            views.add(new OrderView(order.id(), order.date(), itemsByOrder.getOrDefault(order.id(), List.of())));
         }
         return views;
     }
